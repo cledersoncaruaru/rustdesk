@@ -278,10 +278,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         {
             use crate::platform;
             if args[0] == "--academic-preparar-agente" {
-                if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && is_root() {
-                    if let Err(err) = platform::academic_preparar_agente() {
-                        return Some(CoreMainAction::ExitFailure(err));
-                    }
+                if option_env!("ACADEMIC_SUPPORT_BUILD") != Some("1") || !is_root() {
+                    std::process::exit(1);
+                }
+                if let Err(err) = platform::academic_preparar_agente() {
+                    log::error!("Falha ao preparar agente Academic: {err}");
+                    std::process::exit(1);
                 }
                 return None;
             } else if args[0] == "--uninstall" {
