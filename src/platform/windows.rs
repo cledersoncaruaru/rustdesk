@@ -24,7 +24,7 @@ use std::{
     mem,
     os::{
         raw::c_ulong,
-        windows::{ffi::OsStringExt, process::CommandExt},
+        windows::{ffi::OsStringExt, fs::MetadataExt, process::CommandExt},
     },
     path::*,
     ptr::null_mut,
@@ -52,7 +52,7 @@ use winapi::{
             AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
         },
         shellapi::ShellExecuteW,
-        sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
+        sysinfoapi::{GetNativeSystemInfo, GetSystemDirectoryW, SYSTEM_INFO},
         winbase::*,
         wingdi::*,
         winnt::{
@@ -4045,10 +4045,58 @@ fn native_after_install_commands(
         return Ok(commands);
     }
     // Complete independent setup before service-start errors can exit the BAT.
+    let academic = if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && installed_now {
+        format!(
+            "\r\nstart \"\" /b /wait \"{exe}\" --academic-preparar-agente\r\n\
+             if not \"%errorlevel%\"==\"0\" exit /b %errorlevel%"
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "{}\r\n{native_service}",
+        "{}\r\n{native_service}{academic}",
         commands.replacen(&service, "", 1)
     ))
+}
+
+pub fn academic_preparar_agente() -> ResultType<()> {
+    const SCRIPT: &[u8] = include_bytes!("../../res/academic/suporte-academic.ps1");
+    const REPARSE_POINT: u32 = 0x400;
+    let (_, _, _, esperado) = get_default_install_info();
+    let executavel = std::env::current_exe()?;
+    let pasta = executavel.parent().ok_or_else(|| anyhow!("Diretório do agente ausente"))?;
+    if !executavel.to_string_lossy().eq_ignore_ascii_case(&esperado)
+        || fs::symlink_metadata(pasta)?.file_attributes() & REPARSE_POINT != 0
+    {
+        bail!("O agente exige a instalação no diretório protegido padrão");
+    }
+    let script = pasta.join("suporte-academic.ps1");
+    let meta = fs::symlink_metadata(&script)?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE_POINT != 0 || fs::read(&script)? != SCRIPT {
+        bail!("O agente incluído no pacote diverge do executável Academic");
+    }
+    let mut sistema = [0u16; 260];
+    let tamanho = unsafe { GetSystemDirectoryW(sistema.as_mut_ptr(), sistema.len() as u32) } as usize;
+    if tamanho == 0 || tamanho >= sistema.len() {
+        bail!("Diretório do sistema indisponível");
+    }
+    let powershell = PathBuf::from(OsString::from_wide(&sistema[..tamanho]))
+        .join("WindowsPowerShell\\v1.0\\powershell.exe");
+    let status = std::process::Command::new(powershell)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .args([
+            "-Acao", "PrepararAgente", "-Api",
+            option_env!("ACADEMIC_CADASTRO_API").unwrap_or("https://agendaapi.webacademic.com.br/v1"),
+            "-OrigemPortal",
+            option_env!("ACADEMIC_ORIGEM_PORTAL").unwrap_or("https://agenda.webacademic.com.br"),
+        ])
+        .status()?;
+    if !status.success() {
+        bail!("O Windows não conseguiu preparar o agente Academic");
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "flutter"))]

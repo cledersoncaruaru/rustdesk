@@ -1879,7 +1879,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     );
     final powershell = '${Platform.environment['SystemRoot']}\\System32'
         '\\WindowsPowerShell\\v1.0\\powershell.exe';
-    final elevar = "if ((Get-FileHash -Algorithm SHA256 -LiteralPath ${literal(agente.path)}).Hash -ne 'E5257532778CC358638BEB6925AF0DF4CA1920E021D98CC2D62D126F5DD15A7E') { exit 2 }; "
+    final elevar = "if ((Get-FileHash -Algorithm SHA256 -LiteralPath ${literal(agente.path)}).Hash -ne 'BFD253A3F07C0FDA4E3952E6D9E590F1AD1B5CF20308B4B68F6D334457FDD3D9') { exit 2 }; "
         'Start-Process -FilePath ${literal(powershell)} -Verb RunAs -ErrorAction Stop '
         "-ArgumentList '-NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand $executar'";
     try {

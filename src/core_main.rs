@@ -277,7 +277,14 @@ pub fn core_main() -> Option<CoreMainAction> {
         #[cfg(windows)]
         {
             use crate::platform;
-            if args[0] == "--uninstall" {
+            if args[0] == "--academic-preparar-agente" {
+                if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && is_root() {
+                    if let Err(err) = platform::academic_preparar_agente() {
+                        return Some(CoreMainAction::ExitFailure(err));
+                    }
+                }
+                return None;
+            } else if args[0] == "--uninstall" {
                 if let Err(err) = platform::uninstall_me(true) {
                     log::error!("Failed to uninstall: {}", err);
                 }
@@ -500,6 +507,18 @@ pub fn core_main() -> Option<CoreMainAction> {
                     }
                 } else {
                     println!("Installation and administrative privileges required!");
+                }
+            }
+            return None;
+        } else if args[0] == "--academic-prova-estacao" {
+            #[cfg(windows)]
+            if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && is_root() {
+                if let [_, desafio, instalacao_id, credencial_hash] = args.as_slice() {
+                    if let Some(prova) =
+                        academic_prova_estacao(desafio, instalacao_id, credencial_hash)
+                    {
+                        println!("{prova}");
+                    }
                 }
             }
             return None;
@@ -897,6 +916,53 @@ fn try_send_by_dbus(uni_links: String) -> Option<Vec<String>> {
             return Some(Vec::new());
         }
     }
+}
+
+#[cfg(windows)]
+fn academic_prova_estacao(
+    desafio: &str,
+    instalacao_id: &str,
+    credencial_hash: &str,
+) -> Option<String> {
+    use hbb_common::sodiumoxide::crypto::sign;
+
+    let hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+    let (conteudo, autenticador) = desafio.split_once('.')?;
+    if !(1..=575).contains(&conteudo.len())
+        || !conteudo.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        || autenticador.len() != 64
+        || !autenticador.bytes().all(hex)
+        || credencial_hash.len() != 64
+        || !credencial_hash.bytes().all(hex)
+    {
+        return None;
+    }
+
+    let segmentos: Vec<_> = instalacao_id.split('-').collect();
+    if segmentos.len() != 5
+        || segmentos.iter().zip([8, 4, 4, 4, 12]).any(|(parte, tamanho)| {
+            parte.len() != tamanho || !parte.bytes().all(hex)
+        })
+    {
+        return None;
+    }
+
+    let id = crate::ipc::get_id();
+    if !(1..=16).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (privada, _) = config::Config::get_existing_key_pair()?;
+    let privada = sign::SecretKey::from_slice(&privada)?;
+    let mensagem = format!(
+        "academic:suporte-remoto:vinculo:rustdesk:v1\n{id}\n{desafio}\n{instalacao_id}\n{credencial_hash}"
+    );
+    let assinatura = sign::sign_detached(mensagem.as_bytes(), &privada);
+    Some(
+        crate::encode64(assinatura.to_bytes())
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_"),
+    )
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

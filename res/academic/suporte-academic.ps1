@@ -2,7 +2,7 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [ValidateSet('Cadastrar', 'Presenca', 'AtualizarAgente', 'RemoverAgente')]
+    [ValidateSet('Cadastrar', 'PrepararAgente', 'Presenca', 'AtualizarAgente', 'RemoverAgente')]
     [string]$Acao = 'Cadastrar',
     [string]$Arquivo,
     [ValidatePattern('^https://[a-zA-Z0-9.-]+(?::[0-9]+)?/v1/?$')]
@@ -26,7 +26,7 @@ $taskName = 'Suporte Academic - Presenca'
 $registryPath = 'HKLM:\SOFTWARE\Academic\SuporteRemoto'
 $installDirectory = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Suporte Academic Agent'
 $installedScript = Join-Path $installDirectory 'suporte-academic.ps1'
-$windowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 Add-Type -AssemblyName System.Security
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -67,7 +67,7 @@ function Invoke-Academic([string]$path, $body, [string]$token = '') {
     return Invoke-RestMethod @parameters
 }
 
-function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [string]$exe) {
+function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [string]$exe, $identity) {
     $request = $context.Request
     $response = $context.Response
     try {
@@ -92,7 +92,25 @@ function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [s
         if ((Get-Service -Name $serviceName).Status -ne 'Running') { return }
         $rustdeskId = (& $exe --get-id | Out-String).Trim()
         if ($rustdeskId -notmatch '^\d{1,16}$') { return }
-        $identificacao = Invoke-Academic 'agente/estacao' @{ desafio = $desafio; rustdesk_id = $rustdeskId } $token
+        if ($token) {
+            $identificacao = Invoke-Academic 'agente/estacao' @{ desafio = $desafio; rustdesk_id = $rustdeskId } $token
+        } else {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+                $credencialHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($identity.segredo))).Replace('-', '').ToLowerInvariant()
+            } finally { $sha.Dispose() }
+            $assinatura = (& $exe --academic-prova-estacao $desafio $identity.instalacao_id $credencialHash | Out-String).Trim()
+            if ($assinatura -cnotmatch '^[A-Za-z0-9_-]{86}$') { return }
+            $identificacao = Invoke-Academic 'agente/primeira-estacao' @{
+                desafio = $desafio; rustdesk_id = $rustdeskId; instalacao_id = $identity.instalacao_id
+                assinatura = $assinatura; credencial_hash = $credencialHash; nome = $env:COMPUTERNAME
+            }
+            $escolaValidada = [guid]::Empty
+            if ($identificacao.dispositivo_id -cne $identity.instalacao_id -or
+                -not [guid]::TryParse([string]$identificacao.escola_id, [ref]$escolaValidada)) { return }
+            $identity | Add-Member -NotePropertyName escola_pendente -NotePropertyValue $identificacao.escola_id -Force
+            Save-Identity $identity
+        }
         $bytes = [Text.Encoding]::UTF8.GetBytes((@{ prova = $identificacao.prova } | ConvertTo-Json -Compress))
         $response.StatusCode = 200
         $response.ContentType = 'application/json'
@@ -176,6 +194,72 @@ function Install-ProtectedAgent {
     Set-Acl -LiteralPath $installedScript -AclObject $fileAcl
 }
 
+function Initialize-ProtectedRegistry {
+    if (-not (Test-Path -LiteralPath $registryPath)) { New-Item -Path $registryPath -Force | Out-Null }
+    $registryKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        'SOFTWARE\Academic\SuporteRemoto',
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        ([Security.AccessControl.RegistryRights]::ReadKey -bor [Security.AccessControl.RegistryRights]::ChangePermissions)
+    )
+    if (-not $registryKey) { throw 'Não foi possível abrir a chave do agente.' }
+    try {
+        $acl = $registryKey.GetAccessControl()
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleAll($rule) }
+        foreach ($sid in 'S-1-5-18','S-1-5-32-544') {
+            $account = [Security.Principal.SecurityIdentifier]::new($sid)
+            $rule = [Security.AccessControl.RegistryAccessRule]::new($account, 'FullControl', 'Allow')
+            $acl.SetAccessRule($rule)
+        }
+        $registryKey.SetAccessControl($acl)
+    } finally { $registryKey.Dispose() }
+}
+
+function Register-PresenceTask {
+    $task = New-ScheduledTaskAction -Execute $windowsPowerShell -Argument (
+        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $installedScript + '" -Acao Presenca'
+    )
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -MultipleInstances IgnoreNew -RestartInterval (New-TimeSpan -Minutes 1) -RestartCount 3
+    Register-ScheduledTask -TaskName $taskName -Action $task -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Settings $settings -User SYSTEM -RunLevel Highest -Force | Out-Null
+}
+
+if ($Acao -eq 'PrepararAgente') {
+    if (-not $Api -or -not $OrigemPortal) { throw 'Configuração de cadastro automático ausente.' }
+    $exe = Get-AcademicExecutable
+    if ((Split-Path -Parent $PSCommandPath) -ine (Split-Path -Parent $exe)) {
+        throw 'Execute o agente a partir do pacote instalado.'
+    }
+    Initialize-ProtectedRegistry
+    $identity = Read-Identity
+    if (-not $identity) {
+        $random = [byte[]]::new(32)
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($random) } finally { $rng.Dispose() }
+        $identity = [pscustomobject]@{
+            api = $Api; instalacao_id = [guid]::NewGuid().ToString(); id = $null; escola_id = $null
+            origem_portal = $OrigemPortal.ToLowerInvariant(); escola_pendente = $null
+            segredo = [Convert]::ToBase64String($random).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+            versao = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+            envelope_hash = $null; revogacao_pendente = $false; revogado = $false
+        }
+        Save-Identity $identity
+    }
+    if ($identity.revogado -or $identity.revogacao_pendente) { return }
+    if ($identity.api.TrimEnd('/') -ieq $Api.TrimEnd('/') -and
+        -not $identity.PSObject.Properties['cliente_id'] -and
+        -not $identity.PSObject.Properties['origem_portal']) {
+        $identity | Add-Member -NotePropertyName origem_portal -NotePropertyValue $OrigemPortal.ToLowerInvariant()
+        Save-Identity $identity
+    }
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $taskName }
+    Install-ProtectedAgent
+    Register-PresenceTask
+    Start-ScheduledTask -TaskName $taskName
+    return
+}
+
 if ($Acao -eq 'RemoverAgente') {
     if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { Disable-AcademicAccess }
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
@@ -189,7 +273,7 @@ if ($Acao -eq 'RemoverAgente') {
 
 if ($Acao -eq 'Presenca') {
     $identity = Read-Identity
-    if (-not $identity -or -not $identity.id) { throw 'Cadastro indisponível.' }
+    if (-not $identity) { throw 'Identidade da estação indisponível.' }
     $Api = $identity.api
     if ($Api -notmatch '^https://[a-zA-Z0-9.-]+(?::[0-9]+)?/v1/?$') { throw 'API cadastrada inválida.' }
     if (-not $identity.revogado) {
@@ -199,7 +283,7 @@ if ($Acao -eq 'Presenca') {
     $independente = $identity.PSObject.Properties['cliente_id'] -and $identity.cliente_id
     $escopo = if ($independente) { $identity.cliente_id } else { $identity.escola_id }
     $caminhoAgente = if ($independente) { 'clientes/agente' } else { 'agente' }
-    $token = "$escopo.$($identity.id).$($identity.segredo)"
+    $token = if ($identity.id) { "$escopo.$($identity.id).$($identity.segredo)" } else { '' }
     $failures = 0
     $listener = $null
     $pending = $null
@@ -228,11 +312,24 @@ if ($Acao -eq 'Presenca') {
                 return
             }
             $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-            $response = Invoke-Academic "$caminhoAgente/presenca" @{
+            $presenca = @{
                 versao = $identity.versao
                 servico_ativo = [bool]($service -and $service.Status -eq 'Running')
-            } $token
-            if ($response.estado -eq 'REVOGACAO_PENDENTE') {
+            }
+            $response = $null
+            if ($token) { $response = Invoke-Academic "$caminhoAgente/presenca" $presenca $token }
+            elseif ($identity.PSObject.Properties['escola_pendente'] -and $identity.escola_pendente) {
+                $tentativa = "$($identity.escola_pendente).$($identity.instalacao_id).$($identity.segredo)"
+                try { $response = Invoke-Academic 'agente/presenca' $presenca $tentativa }
+                catch { $response = $null }
+                if ($response) {
+                    $identity.escola_id = $identity.escola_pendente
+                    $identity.id = $identity.instalacao_id
+                    Save-Identity $identity
+                    $token = $tentativa
+                }
+            }
+            if ($response -and $response.estado -eq 'REVOGACAO_PENDENTE') {
                 $identity.revogacao_pendente = $true
                 Save-Identity $identity
                 continue
@@ -250,7 +347,7 @@ if ($Acao -eq 'Presenca') {
             if (-not $pending.Wait($remaining)) { break }
             $context = $pending.GetAwaiter().GetResult()
             $pending = $listener.GetContextAsync()
-            try { Invoke-IdentificacaoLocal $context $origem $token $exe }
+            try { Invoke-IdentificacaoLocal $context $origem $token $exe $identity }
             catch { continue }
         }
     }
