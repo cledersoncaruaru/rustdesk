@@ -1,0 +1,27 @@
+services:
+  verificador:
+    image: suporte-academic-verificador:local
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    env_file: [.env]
+    volumes:
+      - /var/lib/docker/volumes/rustdesk-cgoo_hbbs_data/_data:/hbbs:ro
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.academic-identidade.rule=Host(`suporte.webacademic.com.br`) && Path(`/academic-identidade/verificar`)
+      - traefik.http.routers.academic-identidade.entrypoints=websecure
+      - traefik.http.routers.academic-identidade.tls.certresolver=letsencrypt
+      - traefik.http.routers.academic-identidade.priority=200
+      - traefik.http.routers.academic-identidade.service=academic-identidade
+      - traefik.http.routers.academic-identidade.middlewares=academic-identidade-rate,academic-identidade-rewrite
+      - traefik.http.middlewares.academic-identidade-rate.ratelimit.average=20
+      - traefik.http.middlewares.academic-identidade-rate.ratelimit.burst=30
+      - traefik.http.middlewares.academic-identidade-rewrite.replacepath.path=/verificar
+      - traefik.http.services.academic-identidade.loadbalancer.server.port=48292
