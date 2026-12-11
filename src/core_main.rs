@@ -59,6 +59,37 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(not(all(target_os = "linux", feature = "drm")))]
     crate::load_custom_client();
     #[cfg(windows)]
+    if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") {
+        *config::APP_NAME.write().unwrap() = "SuporteAcademic".to_owned();
+        config::HARD_SETTINGS
+            .write()
+            .unwrap()
+            .insert("conn-type".into(), "incoming".into());
+        config::DEFAULT_SETTINGS.write().unwrap().insert(
+            "verification-method".into(), "use-both-passwords".into(),
+        );
+        let mut settings = config::OVERWRITE_SETTINGS.write().unwrap();
+        settings.insert("approve-mode".into(), "both".into());
+        config::BUILTIN_SETTINGS.write().unwrap().insert(
+            keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD.into(), "N".into(),
+        );
+        for (option, value) in [
+            ("custom-rendezvous-server", option_env!("ACADEMIC_RUSTDESK_HOST")),
+            ("relay-server", option_env!("ACADEMIC_RUSTDESK_RELAY")),
+            ("key", option_env!("ACADEMIC_RUSTDESK_KEY")),
+        ] {
+            let Some(value) = value else { return None };
+            settings.insert(option.into(), value.into());
+        }
+        for option in [
+            "enable-file-transfer", "enable-clipboard", "enable-record-session",
+            "enable-audio", "enable-tunnel", "enable-terminal", "enable-remote-printer",
+            "enable-remote-restart", "direct-server",
+        ] {
+            settings.insert(option.into(), "N".into());
+        }
+    }
+    #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
         // return None to terminate the process
         return None;

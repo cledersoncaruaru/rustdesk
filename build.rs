@@ -91,6 +91,19 @@ fn install_android_deps() {
 }
 
 fn main() {
+    if cfg!(windows) && std::env::var("ACADEMIC_SUPPORT_BUILD").as_deref() == Ok("1") {
+        for name in ["ACADEMIC_RUSTDESK_HOST", "ACADEMIC_RUSTDESK_RELAY", "ACADEMIC_RUSTDESK_KEY"] {
+            if std::env::var(name).map_or(true, |value| value.trim().is_empty()) {
+                panic!("{name} must be set for the Academic Windows build");
+            }
+        }
+    }
+    for name in [
+        "ACADEMIC_SUPPORT_BUILD", "ACADEMIC_RUSTDESK_HOST",
+        "ACADEMIC_RUSTDESK_RELAY", "ACADEMIC_RUSTDESK_KEY",
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

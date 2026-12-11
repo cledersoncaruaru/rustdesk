@@ -1832,9 +1832,66 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         block: locked,
         child: Column(children: [
           network(context),
+          if (!isWeb && Platform.isWindows &&
+              bind.mainGetAppNameSync() == 'SuporteAcademic')
+            ListTile(
+              leading: const Icon(Icons.file_open_outlined),
+              title: const Text('Importar cadastro Academic'),
+              onTap: importarCadastroAcademic,
+            ),
         ]),
       ),
     ]).marginOnly(bottom: _kListViewBottomMargin);
+  }
+
+  Future<void> importarCadastroAcademic() async {
+    final pasta = File(Platform.resolvedExecutable).parent.path;
+    final programFiles = Platform.environment['ProgramFiles'];
+    if (programFiles == null ||
+        pasta.toLowerCase() != '$programFiles\\SuporteAcademic'.toLowerCase()) {
+      showToast('Instale o Suporte Academic em Program Files para cadastrar.');
+      return;
+    }
+    final agente = File('$pasta\\suporte-academic.ps1');
+    if (!await agente.exists()) {
+      showToast('Agente de cadastro ausente. Instale o pacote Suporte Academic.');
+      return;
+    }
+    final selecao = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['cadastro'],
+    );
+    final arquivo = selecao?.files.single.path;
+    if (arquivo == null) return;
+    const api = String.fromEnvironment(
+      'ACADEMIC_CADASTRO_API',
+      defaultValue: 'https://agendaapi.webacademic.com.br/v1',
+    );
+    final chave = bind.mainGetOptionSync(key: 'key');
+    String literal(String valor) => "'${valor.replaceAll("'", "''")}'";
+    String codificar(String comando) => base64Encode([
+      for (final unidade in comando.codeUnits) ...[unidade & 255, unidade >> 8],
+    ]);
+    final executar = codificar(
+      '& ${literal(agente.path)} -Arquivo ${literal(arquivo)} '
+      '-Api ${literal(api)} -ServidorId suporte.webacademic.com.br '
+      '-Relay suporte.webacademic.com.br -ChavePublica ${literal(chave)}',
+    );
+    final powershell = '${Platform.environment['SystemRoot']}\\System32'
+        '\\WindowsPowerShell\\v1.0\\powershell.exe';
+    final elevar = "if ((Get-FileHash -Algorithm SHA256 -LiteralPath ${literal(agente.path)}).Hash -ne 'E5257532778CC358638BEB6925AF0DF4CA1920E021D98CC2D62D126F5DD15A7E') { exit 2 }; "
+        'Start-Process -FilePath ${literal(powershell)} -Verb RunAs -ErrorAction Stop '
+        "-ArgumentList '-NoProfile -NoExit -ExecutionPolicy Bypass -EncodedCommand $executar'";
+    try {
+      final resultado = await Process.run(powershell, [
+        '-NoProfile', '-NonInteractive', '-EncodedCommand', codificar(elevar),
+      ]);
+      if (resultado.exitCode != 0) {
+        showToast('Cadastro indisponivel. Confira a integridade do pacote e a permissao do Windows.');
+      }
+    } catch (_) {
+      showToast('Nao foi possivel iniciar o cadastro Academic.');
+    }
   }
 
   Widget network(BuildContext context) {
