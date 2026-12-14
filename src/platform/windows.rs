@@ -24,7 +24,7 @@ use std::{
     mem,
     os::{
         raw::c_ulong,
-        windows::{ffi::OsStringExt, process::CommandExt},
+        windows::{ffi::OsStringExt, fs::MetadataExt, process::CommandExt},
     },
     path::*,
     ptr::null_mut,
@@ -52,7 +52,7 @@ use winapi::{
             AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
         },
         shellapi::ShellExecuteW,
-        sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
+        sysinfoapi::{GetNativeSystemInfo, GetSystemDirectoryW, SYSTEM_INFO},
         winbase::*,
         wingdi::*,
         winnt::{
@@ -1879,7 +1879,7 @@ pub fn run_before_uninstall() -> ResultType<()> {
 fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     let app_name = crate::get_app_name();
     let (_, _, _, exe) = get_install_info();
-    let remove_service = service_control_command("remove", &exe, false)?;
+    let remove_service = service_control_command("remove", &exe, false, false)?;
     let ext = app_name.to_lowercase();
     let filter = if kill_self {
         "".to_string()
@@ -3415,7 +3415,7 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
     }
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
     let (_, _, _, exe) = get_install_info();
-    let remove_service = match service_control_command("remove", &exe, false) {
+    let remove_service = match service_control_command("remove", &exe, false, false) {
         Ok(commands) => commands,
         Err(err) => {
             log::error!("Failed to prepare service removal: {err}");
@@ -3471,7 +3471,7 @@ copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsof
 {create_service}
     ",
         import_config = get_import_config(exe),
-        create_service = service_control_command("create-service-with-rollback", exe, false)?,
+        create_service = service_control_command("create-service-with-rollback", exe, false, false)?,
     );
     Ok(InstallCommands {
         script,
@@ -4040,15 +4040,56 @@ fn native_after_install_commands(
     if service.is_empty() {
         return Ok(commands);
     }
-    let native_service = service_control_command("create-service", exe, installed_now)?;
+    let prepare_academic = option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && installed_now;
+    let native_service =
+        service_control_command("create-service", exe, installed_now, prepare_academic)?;
     if native_service == service {
         return Ok(commands);
     }
-    // Complete independent setup before service-start errors can exit the BAT.
     Ok(format!(
         "{}\r\n{native_service}",
         commands.replacen(&service, "", 1)
     ))
+}
+
+pub fn academic_preparar_agente() -> ResultType<()> {
+    const SCRIPT: &[u8] = include_bytes!("../../res/academic/suporte-academic.ps1");
+    const REPARSE_POINT: u32 = 0x400;
+    let (_, _, _, esperado) = get_default_install_info();
+    let executavel = std::env::current_exe()?;
+    let pasta = executavel.parent().ok_or_else(|| anyhow!("Diretório do agente ausente"))?;
+    if !executavel.to_string_lossy().eq_ignore_ascii_case(&esperado)
+        || fs::symlink_metadata(pasta)?.file_attributes() & REPARSE_POINT != 0
+    {
+        bail!("O agente exige a instalação no diretório protegido padrão");
+    }
+    let script = pasta.join("suporte-academic.ps1");
+    let meta = fs::symlink_metadata(&script)?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE_POINT != 0 || fs::read(&script)? != SCRIPT {
+        bail!("O agente incluído no pacote diverge do executável Academic");
+    }
+    let mut sistema = [0u16; 260];
+    let tamanho = unsafe { GetSystemDirectoryW(sistema.as_mut_ptr(), sistema.len() as u32) } as usize;
+    if tamanho == 0 || tamanho >= sistema.len() {
+        bail!("Diretório do sistema indisponível");
+    }
+    let powershell = PathBuf::from(OsString::from_wide(&sistema[..tamanho]))
+        .join("WindowsPowerShell\\v1.0\\powershell.exe");
+    let status = std::process::Command::new(powershell)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .args([
+            "-Acao", "PrepararAgente", "-Api",
+            option_env!("ACADEMIC_CADASTRO_API").unwrap_or("https://agendaapi.webacademic.com.br/v1"),
+            "-OrigemPortal",
+            option_env!("ACADEMIC_ORIGEM_PORTAL").unwrap_or("https://agenda.webacademic.com.br"),
+        ])
+        .status()?;
+    if !status.success() {
+        bail!("O Windows não conseguiu preparar o agente Academic");
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "flutter"))]
@@ -4071,7 +4112,12 @@ pub fn handle_service_control() -> Option<std::process::ExitCode> {
     })
 }
 
-fn service_control_command(operation: &str, exe: &str, installed_now: bool) -> ResultType<String> {
+fn service_control_command(
+    operation: &str,
+    exe: &str,
+    installed_now: bool,
+    prepare_academic: bool,
+) -> ResultType<String> {
     let app_name = crate::get_app_name();
     let is_create = matches!(operation, "create-service" | "create-service-with-rollback");
     let legacy = match operation {
@@ -4101,8 +4147,21 @@ fn service_control_command(operation: &str, exe: &str, installed_now: bool) -> R
     } else {
         String::new()
     };
+    let command = format!(
+        "start \"\" /b /wait \"{exe}\" --service-control {operation} \"{app_name}\"{executable_argument}"
+    );
+    if !prepare_academic {
+        return Ok(format!(
+            "{command}\r\nif not \"%errorlevel%\"==\"0\" exit /b %errorlevel%"
+        ));
+    }
+    // A service start can time out after Windows has created its registration.
+    // Agent preparation validates that registration and can run while it is stopped.
     Ok(format!(
-        "start \"\" /b /wait \"{exe}\" --service-control {operation} \"{app_name}\"{executable_argument}\r\n\
+        "{command}\r\n\
+         set \"ACADEMIC_SERVICE_RESULT=%errorlevel%\"\r\n\
+         start \"\" /b /wait \"{exe}\" --academic-preparar-agente\r\n\
+         if not \"%ACADEMIC_SERVICE_RESULT%\"==\"0\" exit /b %ACADEMIC_SERVICE_RESULT%\r\n\
          if not \"%errorlevel%\"==\"0\" exit /b %errorlevel%"
     ))
 }

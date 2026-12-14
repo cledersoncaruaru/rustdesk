@@ -391,6 +391,10 @@ pub enum Data {
     Options(Option<HashMap<String, String>>),
     NatType(Option<i32>),
     ConfirmedKey(Option<(Vec<u8>, Vec<u8>)>),
+    #[cfg(windows)]
+    AcademicProvaEstacao(String, String, String),
+    #[cfg(windows)]
+    AcademicAssinatura(Option<String>),
     RawMessage(Vec<u8>),
     Socks(Option<config::Socks5Server>),
     FS(FS),
@@ -875,6 +879,28 @@ impl Drop for CheckIfRestart {
 
 async fn handle(data: Data, stream: &mut Connection) {
     match data {
+        #[cfg(windows)]
+        Data::AcademicProvaEstacao(desafio, instalacao_id, credencial_hash) => {
+            let (_, _, _, peer_is_system) =
+                stream.service_authorization_status_for_session(None);
+            let servidor_system = crate::platform::windows::is_process_running_as_system(
+                std::process::id(),
+            )
+            .unwrap_or(false);
+            let prova = if academic_pode_assinar(
+                option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1"),
+                crate::is_server(), servidor_system, peer_is_system,
+            ) {
+                crate::core_main::academic_assinar_prova_estacao(
+                    &desafio,
+                    &instalacao_id,
+                    &credencial_hash,
+                )
+            } else {
+                None
+            };
+            allow_err!(stream.send(&Data::AcademicAssinatura(prova)).await);
+        }
         Data::SystemInfo(_) => {
             let info = format!(
                 "log_path: {}, config: {}, username: {}",
@@ -1829,9 +1855,41 @@ where
     }
 }
 
+#[cfg(windows)]
+fn academic_pode_assinar(
+    build_academic: bool,
+    processo_servidor: bool,
+    servidor_system: bool,
+    peer_is_system: Option<bool>,
+) -> bool {
+    build_academic && processo_servidor && servidor_system && peer_is_system == Some(true)
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn get_config(name: &str) -> ResultType<Option<String>> {
     get_config_async(name, 1_000).await
+}
+
+#[cfg(windows)]
+#[tokio::main(flavor = "current_thread")]
+pub async fn academic_prova_estacao(
+    desafio: &str,
+    instalacao_id: &str,
+    credencial_hash: &str,
+) -> ResultType<Option<String>> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut connection = connect(TIMEOUT_MS, "").await?;
+    connection
+        .send(&Data::AcademicProvaEstacao(
+            desafio.to_owned(),
+            instalacao_id.to_owned(),
+            credencial_hash.to_owned(),
+        ))
+        .await?;
+    match connection.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::AcademicAssinatura(prova)) => Ok(prova),
+        _ => Ok(None),
+    }
 }
 
 async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {
@@ -2524,6 +2582,16 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 
 #[cfg(test)]
 mod test {
+    #[cfg(windows)]
+    #[test]
+    fn academic_assinatura_exige_servidor_e_peer_system() {
+        assert!(super::academic_pode_assinar(true, true, true, Some(true)));
+        assert!(!super::academic_pode_assinar(false, true, true, Some(true)));
+        assert!(!super::academic_pode_assinar(true, false, true, Some(true)));
+        assert!(!super::academic_pode_assinar(true, true, false, Some(true)));
+        assert!(!super::academic_pode_assinar(true, true, true, Some(false)));
+        assert!(!super::academic_pode_assinar(true, true, true, None));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
 

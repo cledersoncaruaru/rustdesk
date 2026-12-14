@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/academic_brand.dart';
 import 'package:flutter_hbb/desktop/widgets/install_directory_confirmation.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -163,6 +164,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const SizedBox(width: 280, child: AcademicBrand()),
               Text(translate('Installation'),
                   style: Theme.of(context).textTheme.headlineMedium),
               Table(
@@ -206,11 +208,11 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                     ],
                   ),
                 ],
-              ).marginSymmetric(vertical: 2 * em),
+              ).marginSymmetric(vertical: em),
               Option(startmenu, label: 'Create start menu shortcuts')
-                  .marginOnly(bottom: 7),
+                  .marginOnly(bottom: 3),
               Option(desktopicon, label: 'Create desktop icon')
-                  .marginOnly(bottom: 7),
+                  .marginOnly(bottom: 3),
               Option(printer, label: 'Install {$appName} Printer'),
               Container(
                   padding: EdgeInsets.all(12),
@@ -250,7 +252,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                         ],
                       )
                     ],
-                  )).marginSymmetric(vertical: 2 * em),
+                  )).marginSymmetric(vertical: em),
               Row(
                 children: [
                   Expanded(
