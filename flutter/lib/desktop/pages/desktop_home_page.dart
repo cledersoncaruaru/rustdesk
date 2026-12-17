@@ -93,7 +93,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       FutureBuilder<String>(
         future: bind.mainGetVersion(),
         builder: (context, snapshot) => Text(
-          'RustDesk ${snapshot.data ?? "..."} · Academic piloto 9',
+          'RustDesk ${snapshot.data ?? "..."} · Academic 1.5.5.9',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.bodySmall,
         ),
