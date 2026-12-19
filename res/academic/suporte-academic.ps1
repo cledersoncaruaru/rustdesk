@@ -98,7 +98,14 @@ function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [s
         if ($senhaTemporaria -cmatch '^[A-Za-z0-9]{1,32}$') { $credenciaisChamado.senha_temporaria = $senhaTemporaria }
         if ($token) {
             $bodyEstacao = @{ desafio = $desafio; rustdesk_id = $rustdeskId } + $credenciaisChamado
-            $identificacao = Invoke-Academic 'agente/estacao' $bodyEstacao $token
+            try {
+                $identificacao = Invoke-Academic 'agente/estacao' $bodyEstacao $token
+            } catch {
+                if (-not $credenciaisChamado.ContainsKey('senha_temporaria') -or
+                    $_.Exception -isnot [Net.WebException] -or -not $_.Exception.Response -or
+                    [int]$_.Exception.Response.StatusCode -ne 400) { throw }
+                $identificacao = Invoke-Academic 'agente/estacao' @{ desafio = $desafio; rustdesk_id = $rustdeskId } $token
+            }
         } else {
             $sha = [Security.Cryptography.SHA256]::Create()
             try {
@@ -118,7 +125,18 @@ function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [s
                 desafio = $desafio; rustdesk_id = $rustdeskId; instalacao_id = $identity.instalacao_id
                 assinatura = $assinatura; credencial_hash = $credencialHash; nome = $env:COMPUTERNAME
             } + $credenciaisChamado
-            $identificacao = Invoke-Academic 'agente/primeira-estacao' $bodyEstacao
+            try {
+                $identificacao = Invoke-Academic 'agente/primeira-estacao' $bodyEstacao
+            } catch {
+                if (-not $credenciaisChamado.ContainsKey('senha_temporaria') -or
+                    $_.Exception -isnot [Net.WebException] -or -not $_.Exception.Response -or
+                    [int]$_.Exception.Response.StatusCode -ne 400) { throw }
+                $assinaturaLegada = (& $exe --academic-prova-estacao $desafio $identity.instalacao_id $credencialHash | Out-String).Trim()
+                if ($assinaturaLegada -cnotmatch '^[A-Za-z0-9_-]{86}$') { return }
+                $null = $bodyEstacao.Remove('senha_temporaria')
+                $bodyEstacao.assinatura = $assinaturaLegada
+                $identificacao = Invoke-Academic 'agente/primeira-estacao' $bodyEstacao
+            }
             $escolaValidada = [guid]::Empty
             if ($identificacao.dispositivo_id -cne $identity.instalacao_id -or
                 -not [guid]::TryParse([string]$identificacao.escola_id, [ref]$escolaValidada)) { return }
