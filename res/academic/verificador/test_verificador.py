@@ -1,6 +1,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import http.client
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -57,6 +58,19 @@ class VerificadorTest(unittest.TestCase):
 
     def test_prova_valida_com_leitura_wal(self):
         self.assertEqual(204, self.request())
+
+    def test_senha_vinculada_na_primeira_identificacao(self):
+        original = self.payload['credencial_hash']
+        senha = 'Temporaria123'
+        derivado = hashlib.sha256(f'academic:suporte-remoto:senha:v1\n{original}\n{senha}'.encode('ascii')).hexdigest()
+        payload = dict(self.payload, credencial_hash=derivado)
+        message = '\n'.join(('academic:suporte-remoto:vinculo:rustdesk:v1', payload['id'],
+                             payload['desafio'], payload['instalacao_id'], derivado))
+        payload['assinatura'] = base64.urlsafe_b64encode(self.key.sign(message.encode())).decode().rstrip('=')
+        self.assertEqual(204, self.request(payload))
+        alterado = hashlib.sha256(f'academic:suporte-remoto:senha:v1\n{original}\noutra'.encode('ascii')).hexdigest()
+        self.assertEqual(403, self.request(dict(payload, credencial_hash=alterado)))
+        self.assertEqual(403, self.request(dict(payload, credencial_hash=original)))
 
     def test_consultas_concorrentes(self):
         with ThreadPoolExecutor(max_workers=6) as pool:

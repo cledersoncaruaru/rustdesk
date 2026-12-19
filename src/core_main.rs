@@ -512,6 +512,14 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
             }
             return None;
+        } else if args[0] == "--academic-senha-temporaria" {
+            #[cfg(windows)]
+            if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && is_root() && args.len() == 1 {
+                if let Ok(Some(senha)) = crate::ipc::academic_senha_temporaria() {
+                    println!("{senha}");
+                }
+            }
+            return None;
         } else if args[0] == "--academic-prova-estacao" {
             #[cfg(windows)]
             if option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1") && is_root() {

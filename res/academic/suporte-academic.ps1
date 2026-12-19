@@ -92,19 +92,33 @@ function Invoke-IdentificacaoLocal($context, [string]$origem, [string]$token, [s
         if ((Get-Service -Name $serviceName).Status -ne 'Running') { return }
         $rustdeskId = (& $exe --get-id | Out-String).Trim()
         if ($rustdeskId -notmatch '^\d{1,16}$') { return }
+        $senhaTemporaria = ''
+        try { $senhaTemporaria = (& $exe --academic-senha-temporaria 2>$null | Out-String).Trim() } catch { $senhaTemporaria = '' }
+        $credenciaisChamado = @{}
+        if ($senhaTemporaria -cmatch '^[A-Za-z0-9]{1,32}$') { $credenciaisChamado.senha_temporaria = $senhaTemporaria }
         if ($token) {
-            $identificacao = Invoke-Academic 'agente/estacao' @{ desafio = $desafio; rustdesk_id = $rustdeskId } $token
+            $bodyEstacao = @{ desafio = $desafio; rustdesk_id = $rustdeskId } + $credenciaisChamado
+            $identificacao = Invoke-Academic 'agente/estacao' $bodyEstacao $token
         } else {
             $sha = [Security.Cryptography.SHA256]::Create()
             try {
                 $credencialHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($identity.segredo))).Replace('-', '').ToLowerInvariant()
             } finally { $sha.Dispose() }
-            $assinatura = (& $exe --academic-prova-estacao $desafio $identity.instalacao_id $credencialHash | Out-String).Trim()
+            $hashAssinado = $credencialHash
+            if ($credenciaisChamado.ContainsKey('senha_temporaria')) {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $texto = "academic:suporte-remoto:senha:v1`n$credencialHash`n$senhaTemporaria"
+                    $hashAssinado = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($texto))).Replace('-', '').ToLowerInvariant()
+                } finally { $sha.Dispose() }
+            }
+            $assinatura = (& $exe --academic-prova-estacao $desafio $identity.instalacao_id $hashAssinado | Out-String).Trim()
             if ($assinatura -cnotmatch '^[A-Za-z0-9_-]{86}$') { return }
-            $identificacao = Invoke-Academic 'agente/primeira-estacao' @{
+            $bodyEstacao = @{
                 desafio = $desafio; rustdesk_id = $rustdeskId; instalacao_id = $identity.instalacao_id
                 assinatura = $assinatura; credencial_hash = $credencialHash; nome = $env:COMPUTERNAME
-            }
+            } + $credenciaisChamado
+            $identificacao = Invoke-Academic 'agente/primeira-estacao' $bodyEstacao
             $escolaValidada = [guid]::Empty
             if ($identificacao.dispositivo_id -cne $identity.instalacao_id -or
                 -not [guid]::TryParse([string]$identificacao.escola_id, [ref]$escolaValidada)) { return }

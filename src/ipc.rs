@@ -395,6 +395,8 @@ pub enum Data {
     AcademicProvaEstacao(String, String, String),
     #[cfg(windows)]
     AcademicAssinatura(Option<String>),
+    #[cfg(windows)]
+    AcademicSenhaTemporaria(Option<String>),
     RawMessage(Vec<u8>),
     Socks(Option<config::Socks5Server>),
     FS(FS),
@@ -879,6 +881,17 @@ impl Drop for CheckIfRestart {
 
 async fn handle(data: Data, stream: &mut Connection) {
     match data {
+        #[cfg(windows)]
+        Data::AcademicSenhaTemporaria(None) => {
+            let (_, _, _, peer_is_system) = stream.service_authorization_status_for_session(None);
+            let servidor_system = crate::platform::windows::is_process_running_as_system(std::process::id()).unwrap_or(false);
+            let senha = if academic_pode_assinar(option_env!("ACADEMIC_SUPPORT_BUILD") == Some("1"), crate::is_server(), servidor_system, peer_is_system) && password::temporary_enabled() {
+                Some(password::temporary_password())
+            } else { None };
+            allow_err!(stream.send(&Data::AcademicSenhaTemporaria(senha)).await);
+        }
+        #[cfg(windows)]
+        Data::AcademicSenhaTemporaria(Some(_)) => {}
         #[cfg(windows)]
         Data::AcademicProvaEstacao(desafio, instalacao_id, credencial_hash) => {
             let (_, _, _, peer_is_system) =
@@ -1888,6 +1901,18 @@ pub async fn academic_prova_estacao(
         .await?;
     match connection.next_timeout(TIMEOUT_MS).await? {
         Some(Data::AcademicAssinatura(prova)) => Ok(prova),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(windows)]
+#[tokio::main(flavor = "current_thread")]
+pub async fn academic_senha_temporaria() -> ResultType<Option<String>> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut connection = connect(TIMEOUT_MS, "").await?;
+    connection.send(&Data::AcademicSenhaTemporaria(None)).await?;
+    match connection.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::AcademicSenhaTemporaria(senha)) => Ok(senha),
         _ => Ok(None),
     }
 }
